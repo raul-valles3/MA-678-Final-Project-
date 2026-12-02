@@ -1,0 +1,143 @@
+---
+title: "Final_Proj"
+author: "Raul Valles"
+date: "2026-11-30"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Load the data
+
+```{r load}
+# this will load the package that holds the data (install.packages("BART") first if needed)
+library(BART)
+
+# this will load the ACTG 175 trial data
+data(ACTG175)
+raw = ACTG175
+```
+
+## Rename and label variables
+
+```{r rename}
+# this will set the labels used for the yes/no variables
+yes_no = c("No", "Yes")
+
+# this will build a clean data set with readable names and labeled factors
+dat = data.frame(
+  id             = raw$pidnum,
+  arm            = factor(raw$arms, levels = 0:3,
+                          labels = c("AZT", "AZT + ddI", "AZT + ddC", "ddI")),
+  age            = raw$age,
+  weight_kg      = raw$wtkg,
+  karnofsky      = raw$karnof,
+  cd4_0          = raw$cd40,
+  cd8_0          = raw$cd80,
+  days_prior_art = raw$preanti,
+  hemophilia     = factor(raw$hemo,    levels = 0:1, labels = yes_no),
+  msm            = factor(raw$homo,    levels = 0:1, labels = yes_no),
+  iv_drug_use    = factor(raw$drugs,   levels = 0:1, labels = yes_no),
+  prior_non_azt  = factor(raw$oprior,  levels = 0:1, labels = yes_no),
+  azt_last_30d   = factor(raw$z30,     levels = 0:1, labels = yes_no),
+  race           = factor(raw$race,    levels = 0:1, labels = c("White", "Non-white")),
+  sex            = factor(raw$gender,  levels = 0:1, labels = c("Female", "Male")),
+  art_history    = factor(raw$str2,    levels = 0:1, labels = c("Naive", "Experienced")),
+  art_strata     = factor(raw$strat,   levels = 1:3,
+                          labels = c("Naive", "1-52 wks prior ART", ">52 wks prior ART")),
+  symptomatic    = factor(raw$symptom, levels = 0:1, labels = yes_no),
+  cd4_20         = raw$cd420,
+  cd8_20         = raw$cd820,
+  off_treatment  = factor(raw$offtrt,  levels = 0:1, labels = yes_no),
+  cd4_96         = raw$cd496,
+  observed_96    = raw$r,
+  event          = raw$cens,
+  days_to_event  = raw$days
+)
+```
+
+## Build the matrices
+
+```{r matrices}
+# this will build the outcome vector (week-96 CD4)
+y = dat$cd4_96
+
+# this will build the missingness indicator (1 = observed, 0 = missing)
+r = dat$observed_96
+
+# this will build the outcome-model matrix (arm + baseline covariates)
+X_out = model.matrix(~ arm + cd4_0 + age + weight_kg + karnofsky +
+                       symptomatic + art_history + sex + race + iv_drug_use,
+                     data = dat)
+
+# this will build the missingness-model matrix (outcome matrix + week-20 CD4 + off treatment)
+X_miss = model.matrix(~ arm + cd4_0 + age + weight_kg + karnofsky +
+                        symptomatic + art_history + sex + race + iv_drug_use +
+                        cd4_20 + off_treatment,
+                      data = dat)
+
+# this will build the matrix of continuous baseline variables (for PCA later)
+X_pca = as.matrix(dat[, c("age", "weight_kg", "karnofsky",
+                          "cd4_0", "cd8_0", "days_prior_art")])
+```
+
+
+```{r}
+source("~/Desktop/MSSP/MA 685/R PROJ 685/685_MASTER_Doc.R")
+```
+
+```{r}
+# this will run PCA on the standardized baseline variables and draw the scree plot
+pca = mypca(X_pca, plot = TRUE)
+abline(h = 1, lty = 2, col = "red")
+```
+
+```{r}
+# this will show the eigenvalues
+round(pca$values, 3)
+
+# this will show how many components meet the Kaiser criterion (eigenvalue > 1)
+pca$kaiser
+
+# this will show the cumulative proportion of variance explained
+round(pca$Flam, 3)
+
+# this will rerun PCA keeping only the Kaiser components
+pca_k = mypca(X_pca, dr = pca$kaiser)
+
+# this will label the loadings with the variable names so you can name each component
+loadings = pca_k$Lam
+rownames(loadings) = colnames(X_pca)
+colnames(loadings) = paste0("PC", 1:pca$kaiser)
+round(loadings, 2)
+```
+
+```{r}
+# this will run PCA and keep the components needed for 85% of the variance
+pca = mypca(X_pca, tau = 0.85, plot = TRUE)
+```
+
+```{r}
+# this will show how many components the 85% threshold keeps
+pca$ktau
+
+# this will show the cumulative proportion of variance explained
+round(pca$Flam, 3)
+
+# this will label the loadings for the kept components
+loadings = pca$Lam
+rownames(loadings) = colnames(X_pca)
+colnames(loadings) = paste0("PC", 1:pca$ktau)
+round(loadings, 2)
+```
+# build out plot of (u^Ty^T) 
+where u is the loadings matrix. 
+
+need to look at the y to see the Zi
+
+
+
+
+
