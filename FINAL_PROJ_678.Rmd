@@ -9,18 +9,39 @@ output: pdf_document
 knitr::opts_chunk$set(echo = TRUE)
 ```
 
-## Load the data
+# 1. Data
+
+ACTG 175 was a randomized trial (1991–1994) of 2,139 adults with HIV whose CD4
+counts were between 200 and 500 cells/mm$^3$ at entry. Each patient was randomly
+assigned to one of four antiretroviral regimens: zidovudine alone (AZT),
+AZT + didanosine (ddI), AZT + zalcitabine (ddC), or ddI alone. CD4 cells are the
+immune cells HIV destroys, so a higher CD4 count means a healthier immune system.
+
+CD4 was measured at baseline, week 20, and week 96. The outcome of interest is
+CD4 at week 96. It is missing for over a third of patients, and many of those
+patients had stopped taking their assigned drug.
+
+## Notation
+
+| Symbol | Meaning | Variable(s) |
+|---|---|---|
+| $A_i$ | Randomized arm | `arm` |
+| $X_i$ | Baseline covariates (before randomization) | age, weight, Karnofsky, baseline CD4, race, sex, IV drug use, symptoms, prior ART, MSM |
+| $L_i$ | Post-randomization variables | week-20 CD4, off treatment |
+| $Y_i$ | Outcome: CD4 at week 96 | `cd4_96` |
+| $R_i$ | $1$ if $Y_i$ is observed, $0$ if missing | `R` |
 
 ```{r load}
 # this will load the package that holds the data (install.packages("BART") first if needed)
 library(BART)
 
+# this will load my MA 685 functions
+source("~/Desktop/MSSP/MA 685/R PROJ 685/685.V3.Func.R")
+
 # this will load the ACTG 175 trial data
 data(ACTG175)
 raw = ACTG175
 ```
-
-## Rename and label variables
 
 ```{r rename}
 # this will set the labels used for the yes/no variables
@@ -28,115 +49,714 @@ yes_no = c("No", "Yes")
 
 # this will build a clean data set with readable names and labeled factors
 dat = data.frame(
-  id             = raw$pidnum,
+  # treatment A
   arm            = factor(raw$arms, levels = 0:3,
                           labels = c("AZT", "AZT + ddI", "AZT + ddC", "ddI")),
+  # baseline covariates X
   age            = raw$age,
   weight_kg      = raw$wtkg,
   karnofsky      = raw$karnof,
   cd4_0          = raw$cd40,
-  cd8_0          = raw$cd80,
-  days_prior_art = raw$preanti,
-  hemophilia     = factor(raw$hemo,    levels = 0:1, labels = yes_no),
-  msm            = factor(raw$homo,    levels = 0:1, labels = yes_no),
-  iv_drug_use    = factor(raw$drugs,   levels = 0:1, labels = yes_no),
-  prior_non_azt  = factor(raw$oprior,  levels = 0:1, labels = yes_no),
-  azt_last_30d   = factor(raw$z30,     levels = 0:1, labels = yes_no),
   race           = factor(raw$race,    levels = 0:1, labels = c("White", "Non-white")),
   sex            = factor(raw$gender,  levels = 0:1, labels = c("Female", "Male")),
-  art_history    = factor(raw$str2,    levels = 0:1, labels = c("Naive", "Experienced")),
-  art_strata     = factor(raw$strat,   levels = 1:3,
-                          labels = c("Naive", "1-52 wks prior ART", ">52 wks prior ART")),
+  iv_drug_use    = factor(raw$drugs,   levels = 0:1, labels = yes_no),
+  msm            = factor(raw$homo,    levels = 0:1, labels = yes_no),
   symptomatic    = factor(raw$symptom, levels = 0:1, labels = yes_no),
+  art_history    = factor(raw$str2,    levels = 0:1, labels = c("Naive", "Experienced")),
+  # post-randomization variables L
   cd4_20         = raw$cd420,
-  cd8_20         = raw$cd820,
   off_treatment  = factor(raw$offtrt,  levels = 0:1, labels = yes_no),
+  # outcome Y and missingness indicator R
   cd4_96         = raw$cd496,
-  observed_96    = raw$r,
-  event          = raw$cens,
-  days_to_event  = raw$days
+  R              = raw$r
 )
 ```
 
-## Build the matrices
-
-```{r matrices}
-# this will build the outcome vector (week-96 CD4)
-y = dat$cd4_96
-
-# this will build the missingness indicator (1 = observed, 0 = missing)
-r = dat$observed_96
-
-# this will build the outcome-model matrix (arm + baseline covariates)
-X_out = model.matrix(~ arm + cd4_0 + age + weight_kg + karnofsky +
-                       symptomatic + art_history + sex + race + iv_drug_use,
-                     data = dat)
-
-# this will build the missingness-model matrix (outcome matrix + week-20 CD4 + off treatment)
-X_miss = model.matrix(~ arm + cd4_0 + age + weight_kg + karnofsky +
-                        symptomatic + art_history + sex + race + iv_drug_use +
-                        cd4_20 + off_treatment,
-                      data = dat)
-
-# this will build the matrix of continuous baseline variables (for PCA later)
-X_pca = as.matrix(dat[, c("age", "weight_kg", "karnofsky",
-                          "cd4_0", "cd8_0", "days_prior_art")])
+```{r arm-sizes}
+# this will show the number of patients in each arm
+table(dat$arm)
 ```
 
-
-```{r}
-source("~/Desktop/MSSP/MA 685/R PROJ 685/685_MASTER_Doc.R")
+```{r R-count}
+# this will show how many patients have week-96 CD4 observed (R = 1) vs missing (R = 0)
+table(dat$R)
 ```
 
-```{r}
-# this will run PCA on the standardized baseline variables and draw the scree plot
-pca = mypca(X_pca, plot = TRUE)
-abline(h = 1, lty = 2, col = "red")
+```{r na-check}
+# this will check which CD4 measurements have missing values (only week 96 should)
+colSums(is.na(dat[, c("cd4_0", "cd4_20", "cd4_96")]))
 ```
 
-```{r}
-# this will show the eigenvalues
-round(pca$values, 3)
+# 2. Exploring the missingness
 
-# this will show how many components meet the Kaiser criterion (eigenvalue > 1)
-pca$kaiser
+Week-96 CD4 is missing for 797 of 2,139 patients (37%). If missingness were
+unrelated to everything (MCAR), the share missing would be about 37% in every
+group. The plots below check whether that holds.
 
-# this will show the cumulative proportion of variance explained
-round(pca$Flam, 3)
-
-# this will rerun PCA keeping only the Kaiser components
-pca_k = mypca(X_pca, dr = pca$kaiser)
-
-# this will label the loadings with the variable names so you can name each component
-loadings = pca_k$Lam
-rownames(loadings) = colnames(X_pca)
-colnames(loadings) = paste0("PC", 1:pca$kaiser)
-round(loadings, 2)
+```{r miss-helper}
+# this will build a helper that draws the % missing at week 96 for each group
+# (bars show % missing and group size; dashed line = overall 37%)
+pct_missing_plot = function(group, main, xlab) {
+  p = tapply(1 - dat$R, group, mean) * 100
+  n = table(group)
+  b = barplot(p, ylim = c(0, max(p) * 1.3), col = "firebrick", border = NA,
+              ylab = "% missing at week 96", xlab = xlab, main = main)
+  text(b, p, paste0(round(p), "%\n(n = ", n, ")"), pos = 3, cex = 0.8)
+  abline(h = mean(1 - dat$R) * 100, lty = 2)
+}
 ```
 
-```{r}
-# this will run PCA and keep the components needed for 85% of the variance
-pca = mypca(X_pca, tau = 0.85, plot = TRUE)
+## Treatment arm $A$
+
+```{r miss-arm}
+# this will plot % missing in each randomized arm
+pct_missing_plot(dat$arm, "Missing week-96 CD4 by arm", "Randomized arm")
 ```
 
-```{r}
-# this will show how many components the 85% threshold keeps
-pca$ktau
+## Post-randomization variables $L$
 
-# this will show the cumulative proportion of variance explained
-round(pca$Flam, 3)
-
-# this will label the loadings for the kept components
-loadings = pca$Lam
-rownames(loadings) = colnames(X_pca)
-colnames(loadings) = paste0("PC", 1:pca$ktau)
-round(loadings, 2)
+```{r miss-offtrt}
+# this will plot % missing for patients who stayed on vs went off treatment
+pct_missing_plot(dat$off_treatment, "Missing week-96 CD4 by off-treatment status",
+                 "Went off assigned treatment")
 ```
-# build out plot of (u^Ty^T) 
-where u is the loadings matrix. 
 
-need to look at the y to see the Zi
+```{r miss-arm-offtrt}
+# this will plot % missing by arm, split by off-treatment status
+p = tapply(1 - dat$R, list(dat$off_treatment, dat$arm), mean) * 100
+b = barplot(p, beside = TRUE, col = c("steelblue", "firebrick"), border = NA,
+            ylim = c(0, 90), ylab = "% missing at week 96", xlab = "Randomized arm",
+            main = "Going off treatment drives missingness in every arm")
+text(b, p, paste0(round(p), "%"), pos = 3, cex = 0.8)
+legend("topleft", legend = c("Stayed on treatment", "Went off treatment"),
+       fill = c("steelblue", "firebrick"), border = NA, cex = 0.8, bty = "n")
+```
 
+```{r cd420-quartiles}
+# this will split week-20 CD4 into quartiles for plotting
+dat$cd4_20_q = cut(dat$cd4_20, breaks = quantile(dat$cd4_20, 0:4/4), include.lowest = TRUE,
+                   labels = c("Q1 (lowest)", "Q2", "Q3", "Q4 (highest)"))
+```
+
+```{r miss-cd420}
+# this will plot % missing in each week-20 CD4 quartile
+pct_missing_plot(dat$cd4_20_q, "Missing week-96 CD4 by week-20 CD4", "Week-20 CD4 quartile")
+```
+
+```{r cd420-box}
+# this will compare week-20 CD4 for patients observed vs missing at week 96
+boxplot(cd4_20 ~ factor(R, levels = 1:0, labels = c("Observed (R = 1)", "Missing (R = 0)")),
+        data = dat, col = c("steelblue", "firebrick"),
+        ylab = "Week-20 CD4 (cells/mm^3)", xlab = "",
+        main = "Patients missing at week 96 had lower week-20 CD4")
+```
+
+```{r offtrt-by-cd420}
+# this will plot % going off treatment in each week-20 CD4 quartile
+p = tapply(dat$off_treatment == "Yes", dat$cd4_20_q, mean) * 100
+b = barplot(p, ylim = c(0, max(p) * 1.3), col = "grey50", border = NA,
+            ylab = "% went off treatment", xlab = "Week-20 CD4 quartile",
+            main = "Low week-20 CD4 -> more likely to stop treatment")
+text(b, p, paste0(round(p), "%"), pos = 3, cex = 0.8)
+```
+
+## Baseline covariates $X$
+
+```{r miss-karnofsky}
+# this will plot % missing at each Karnofsky score (100 = fully active)
+pct_missing_plot(factor(dat$karnofsky), "Missing week-96 CD4 by Karnofsky score",
+                 "Karnofsky score")
+```
+
+```{r cd40-quartiles}
+# this will split baseline CD4 into quartiles for plotting
+dat$cd4_0_q = cut(dat$cd4_0, breaks = quantile(dat$cd4_0, 0:4/4), include.lowest = TRUE,
+                  labels = c("Q1 (lowest)", "Q2", "Q3", "Q4 (highest)"))
+```
+
+```{r miss-cd40}
+# this will plot % missing in each baseline CD4 quartile
+pct_missing_plot(dat$cd4_0_q, "Missing week-96 CD4 by baseline CD4", "Baseline CD4 quartile")
+```
+
+```{r miss-demographics, fig.width = 9, fig.height = 3.5}
+# this will plot % missing by race, IV drug use, and sex side by side
+par(mfrow = c(1, 3))
+pct_missing_plot(dat$race, "Race", "")
+pct_missing_plot(dat$iv_drug_use, "IV drug use", "")
+pct_missing_plot(dat$sex, "Sex", "")
+par(mfrow = c(1, 1))
+```
+
+## What the EDA shows
+
+* **Arm:** missingness barely differs (36%–40%).
+* **Off treatment:** the strongest signal. About 66% of patients who stopped
+  their drug are missing, against 21% of those who stayed on, in every arm.
+* **Week-20 CD4:** a steady gradient, from 43% missing in the lowest quartile to
+  32% in the highest. Low week-20 CD4 also makes stopping treatment more likely
+  (50% vs 24%). This is the chain
+  $A \rightarrow \text{week-20 CD4} \rightarrow \text{off treatment} \rightarrow R$.
+* **Baseline:** Karnofsky score, race (43% non-white vs 35% white), and IV drug
+  use (46% vs 36%) also matter. Only 9 patients have a Karnofsky score of 70, so
+  that bar is unstable. Baseline CD4 and sex show weaker patterns.
+
+## Missingness mechanism
+
+Let $V_i = (A_i, X_i, L_i)$ be everything observed for patient $i$.
+
+* **MCAR** $:= Y \perp R$. Ruled out: the share missing clearly changes with
+  off-treatment status, week-20 CD4, and several baseline variables.
+* **MAR** $:= Y \perp R \mid V$. This is the working assumption: once we
+
+# 3. Randomization check
+
+Because treatment was randomized, the arm a patient received does not depend
+on their characteristics: $p(A = a \mid X) = p(A = a)$. That gives NUCA
+($Y^{(a)} \perp A \mid X$) by design. If randomization worked, the baseline
+covariates should look the same in every arm.
+
+```{r balance-function}
+# this will build a balance table: means (continuous) or % (categorical) by arm, with a p-value
+# (ANOVA for continuous variables, chi-square test for categorical ones)
+balance_table = function(df) {
+  cont = c("age", "weight_kg", "karnofsky", "cd4_0")
+  cat_vars = list(race = "Non-white", sex = "Male", iv_drug_use = "Yes",
+                  msm = "Yes", symptomatic = "Yes", art_history = "Experienced")
+  rows_cont = t(sapply(cont, function(v)
+    c(round(tapply(df[[v]], df$arm, mean), 1),
+      p_value = round(anova(lm(df[[v]] ~ df$arm))$`Pr(>F)`[1], 3))))
+  rows_cat = t(sapply(names(cat_vars), function(v)
+    c(round(tapply(df[[v]] == cat_vars[[v]], df$arm, mean) * 100, 1),
+      p_value = round(chisq.test(table(df$arm, df[[v]]))$p.value, 3))))
+  rownames(rows_cat) = paste0(names(cat_vars), " (% ", unlist(cat_vars), ")")
+  rbind(rows_cont, rows_cat)
+}
+```
+
+```{r balance-all}
+# this will show baseline balance across arms for all randomized patients
+balance_table(dat)
+```
+
+```{r balance-plot}
+# this will compare baseline CD4 across arms
+boxplot(cd4_0 ~ arm, data = dat, col = "grey80",
+        ylab = "Baseline CD4 (cells/mm^3)", xlab = "Randomized arm",
+        main = "Baseline CD4 is balanced across arms")
+```
+
+Every baseline covariate is balanced (all p-values > 0.3), so randomization
+worked and there is no confounding of the treatment assignment.
+
+## Does the balance survive missingness?
+
+Randomization only protects the comparison when every patient is analyzed.
+A complete-case analysis keeps only patients with $R = 1$, and since $R$ depends
+on post-randomization health, the observed patients in each arm are a selected
+group.
+
+```{r selection-cd420}
+# this will compare mean week-20 CD4 by arm: all patients vs observed patients only
+round(rbind(all_patients  = tapply(dat$cd4_20, dat$arm, mean),
+            observed_only = tapply(dat$cd4_20[dat$R == 1], dat$arm[dat$R == 1], mean)), 1)
+```
+
+```{r selection-offtrt}
+# this will compare % off treatment by arm: all patients vs observed patients only
+round(rbind(all_patients  = tapply(dat$off_treatment == "Yes", dat$arm, mean),
+            observed_only = tapply(dat$off_treatment[dat$R == 1] == "Yes",
+                                   dat$arm[dat$R == 1], mean)) * 100, 1)
+```
+
+Among observed patients, week-20 CD4 is higher and going off treatment is
+much rarer than in the full arm, so the complete cases are the healthier
+patients. The size of this shift differs by arm: mean week-20 CD4 rises by
+about 15 cells in the AZT arm but only about 3 in the AZT + ddI arm. That is
+the selection bias the IPW in the next steps corrects.
+
+# 4. Question, estimand, and identifiability
+
+## Question
+
+Can we use a model for the missingness and inverse probability weighting (IPW)
+to get an unbiased estimate of the average treatment effect of each regimen on
+week-96 CD4, compared with AZT alone, when patients who go off treatment are
+much more likely to be missing?
+
+## Estimand
+
+The target is the unconditional average treatment effect (UATE) of each arm
+$a$ relative to AZT:
+$$\tau_a = E\left[Y^{(a)}\right] - E\left[Y^{(\text{AZT})}\right], \qquad a \in \{\text{AZT + ddI},\ \text{AZT + ddC},\ \text{ddI}\}.$$
+This is the effect of being *assigned* to regimen $a$ (intention to treat).
+Going off treatment is part of what happens after assignment. It is used to
+explain who goes missing, but it is not held fixed.
+
+## Assumptions
+
+With $V_i = (A_i, X_i, L_i)$:
+
+* **Consistency:** $Y^{(a)} = Y$ when $A = a$.
+* **NUCA:** $Y^{(a)} \perp A$. This holds by design because $A$ was randomized,
+  so $p(A = a \mid X) = p(A = a)$ (checked in Section 3).
+* **MAR:** $Y \perp R \mid V$.
+* **Positivity:** $p(A = a) > 0$ and $0 < p(R = 1 \mid V) \le 1$.
+
+## Confounding mechanisms
+
+* **Treatment assignment:** none, because of randomization.
+* **Selection through $R$:** keeping only $R = 1$ conditions on a variable that
+  depends on $A$ and on post-randomization health ($L$). This opens a
+  non-causal path between $A$ and $Y$, so the complete cases are not comparable
+  across arms (Section 3).
+* **Mediators:** $L$ (week-20 CD4, off treatment) lies on the path
+  $A \rightarrow L \rightarrow Y$. It belongs in the model for $R$, but not in
+  the outcome model, because adjusting for it would remove part of the
+  treatment effect.
+
+## Identifiability
+
+A quantity is identifiable if it can be written in terms of the observed data.
+Start from the weighted expectation and show it equals $E[Y^{(a)}]$:
+
+$$E\left[\frac{R}{p(R = 1 \mid V)} \cdot \frac{\mathbb{1}\{A = a\}}{p(A = a)} \cdot Y\right]$$
+
+**Tower** (condition on $V$; $A$ is part of $V$, so $\mathbb{1}\{A = a\}$ comes out):
+$$= E_V\left[\frac{\mathbb{1}\{A = a\}}{p(A = a)} \cdot \frac{1}{p(R = 1 \mid V)}\, E[R \cdot Y \mid V]\right]$$
+
+**MAR** ($Y \perp R \mid V$, and $E[R \mid V] = p(R = 1 \mid V)$ since $R$ is binary):
+$$= E_V\left[\frac{\mathbb{1}\{A = a\}}{p(A = a)} \cdot \underbrace{\frac{E[R \mid V]}{p(R = 1 \mid V)}}_{1} \cdot E[Y \mid V]\right]
+= E_V\left[\frac{\mathbb{1}\{A = a\}}{p(A = a)}\, E[Y \mid V]\right]$$
+
+**Undo tower:**
+$$= E\left[\frac{\mathbb{1}\{A = a\}}{p(A = a)}\, Y\right] = E[Y \mid A = a]$$
+
+**NUCA + consistency** (randomization):
+$$= E\left[Y^{(a)} \mid A = a\right] = E\left[Y^{(a)}\right]$$
+
+So $E[Y^{(a)}]$ is identified, and $\tau_a$ is identified as a difference of two such terms.
+
+## Estimation
+
+Replacing the expectation with a sample average and the probabilities with
+estimates:
+$$\hat E\left[Y^{(a)}\right] = \frac{1}{n}\sum_{i=1}^{n} \frac{R_i}{\hat p(R_i = 1 \mid V_i)} \cdot \frac{\mathbb{1}\{A_i = a\}}{\hat p(A = a)} \cdot Y_i$$
+
+In practice the weights are normalized within each arm, which is what a
+weighted regression of $Y$ on $A$ computes:
+$$\hat\mu_a = \frac{\sum_i R_i\, w_i\, \mathbb{1}\{A_i = a\}\, Y_i}{\sum_i R_i\, w_i\, \mathbb{1}\{A_i = a\}}, \qquad w_i = \frac{1}{\hat p(R_i = 1 \mid V_i)}, \qquad \hat\tau_a = \hat\mu_a - \hat\mu_{\text{AZT}}.$$
+
+Equivalently, fitting the outcome model with weights maximizes the weighted
+log-likelihood
+$$\frac{1}{n}\sum_{i=1}^{n} \frac{R_i}{\hat p(R_i = 1 \mid V_i)} \log p(Y_i \mid A_i, \theta).$$
+
+**Steps:**
+
+1. Regression for missingness: model $E[R \mid V] = p(R = 1 \mid V)$ with a logistic `glm` (Section 5).
+2. Weights $= 1/\hat p(R = 1 \mid V)$ for each observed patient.
+3. Use the weights in the outcome model: `glm(Y ~ A, data = data_obs, weights = obs_weight, family = gaussian)` (Section 7).
+
+```{r p-A}
+# this will estimate p(A = a), the randomization probabilities (should each be close to 1/4)
+round(prop.table(table(dat$arm)), 3)
+```
+
+# 5. Models for the missingness
+
+Each model is a logistic regression for $p(R_i = 1 \mid V_i)$, the probability
+that week-96 CD4 is observed. CD4 is rescaled to units of 100 cells/mm$^3$ so
+the odds ratios are readable.
+
+```{r rescale}
+# this will rescale CD4 to units of 100 cells/mm^3
+dat$cd4_0_100  = dat$cd4_0 / 100
+dat$cd4_20_100 = dat$cd4_20 / 100
+```
+
+## M1: arm only
+
+Does missingness depend only on the assigned arm?
+$$\text{logit}\, p(R_i = 1 \mid A_i) = \beta_0 + \beta_1 \mathbb{1}\{A_i = \text{AZT+ddI}\} + \beta_2 \mathbb{1}\{A_i = \text{AZT+ddC}\} + \beta_3 \mathbb{1}\{A_i = \text{ddI}\}$$
+
+```{r m1}
+# this will fit M1: missingness depends only on arm
+mod_miss1 = glm(R ~ arm, family = binomial, data = dat)
+```
+
+## M2: arm + baseline covariates
+
+MAR given baseline only, with $V_i = (A_i, X_i)$:
+$$\text{logit}\, p(R_i = 1 \mid A_i, X_i) = \beta_0 + \sum_{a} \beta_a \mathbb{1}\{A_i = a\} + \gamma^T X_i$$
+where $X_i$ = (baseline CD4, age, weight, Karnofsky, symptomatic, ART history, race, sex, IV drug use, MSM).
+
+```{r m2}
+# this will fit M2: arm + baseline covariates
+mod_miss2 = glm(R ~ arm + cd4_0_100 + age + weight_kg + karnofsky + symptomatic +
+                  art_history + race + sex + iv_drug_use + msm,
+                family = binomial, data = dat)
+```
+
+## M3: + week-20 CD4
+
+$$\text{logit}\, p(R_i = 1 \mid A_i, X_i, \text{CD4}_{20,i}) = \beta_0 + \sum_{a} \beta_a \mathbb{1}\{A_i = a\} + \gamma^T X_i + \delta_1\, \text{CD4}_{20,i}$$
+
+```{r m3}
+# this will fit M3: M2 + week-20 CD4
+mod_miss3 = update(mod_miss2, . ~ . + cd4_20_100)
+```
+
+## M4: + off treatment (full MAR model)
+
+MAR given everything observed, $V_i = (A_i, X_i, L_i)$:
+$$\text{logit}\, p(R_i = 1 \mid V_i) = \beta_0 + \sum_{a} \beta_a \mathbb{1}\{A_i = a\} + \gamma^T X_i + \delta_1\, \text{CD4}_{20,i} + \delta_2\, \mathbb{1}\{\text{off}_i = 1\}$$
+
+```{r m4}
+# this will fit M4: M3 + off treatment
+mod_miss4 = update(mod_miss3, . ~ . + off_treatment)
+```
+
+## M5: + arm interactions
+
+Does the dropout process work differently in each arm?
+$$\text{logit}\, p(R_i = 1 \mid V_i) = \text{M4} + \sum_{a} \eta_a \mathbb{1}\{A_i = a\}\mathbb{1}\{\text{off}_i = 1\} + \sum_{a} \kappa_a \mathbb{1}\{A_i = a\}\, \text{CD4}_{20,i}$$
+
+```{r m5}
+# this will fit M5: M4 + arm-by-off-treatment and arm-by-week-20-CD4 interactions
+mod_miss5 = update(mod_miss4, . ~ . + arm:off_treatment + arm:cd4_20_100)
+```
+
+## Comparing the models
+
+```{r miss-compare}
+# this will compare the five missingness models by number of parameters, AIC, and BIC
+mods = list(mod_miss1, mod_miss2, mod_miss3, mod_miss4, mod_miss5)
+data.frame(model = c("M1: arm", "M2: + baseline", "M3: + week-20 CD4",
+                     "M4: + off treatment", "M5: + arm interactions"),
+           parameters = sapply(mods, function(m) length(coef(m))),
+           AIC = round(sapply(mods, AIC), 1),
+           BIC = round(sapply(mods, BIC), 1))
+```
+
+```{r miss-lrt}
+# this will run likelihood-ratio tests between each pair of nested models
+anova(mod_miss1, mod_miss2, mod_miss3, mod_miss4, mod_miss5, test = "Chisq")
+```
+
+M4 has the lowest AIC. Adding off treatment improves the fit far more than any
+other step, and the arm interactions in M5 do not help, so the dropout process
+looks the same in every arm. **M4 is the missingness model used for the weights.**
+
+```{r miss-final}
+# this will set M4 as the final missingness model
+mod_missing = mod_miss4
+```
+
+```{r miss-summary}
+# this will show the coefficients of the final missingness model
+summary(mod_missing)
+```
+
+```{r miss-or}
+# this will show odds ratios with 95% CIs (odds of week-96 CD4 being OBSERVED)
+round(exp(cbind(OR = coef(mod_missing), confint.default(mod_missing))), 2)
+```
+
+```{r miss-or-m3}
+# this will show the week-20 CD4 odds ratio in M3, before off treatment is added
+round(exp(cbind(OR = coef(mod_miss3), confint.default(mod_miss3)))["cd4_20_100", ], 2)
+```
+
+## Interpreting the coefficients
+
+All odds ratios are for the odds that week-96 CD4 is **observed**, holding the
+other variables fixed.
+
+* **Off treatment** (OR $\approx$ 0.14): going off the assigned drug cuts the
+  odds of being observed by about 86%. This is the dominant predictor.
+* **Week-20 CD4**: in M3, each additional 100 cells/mm$^3$ raises the odds of
+  being observed (OR $\approx$ 1.14, significant). In M4 the effect disappears
+  (OR $\approx$ 1.02). Week-20 CD4 works *through* off treatment: patients with
+  low week-20 CD4 stop their drug, and stopping the drug leads to dropout.
+* **Race** (OR $\approx$ 0.67): non-white patients have about 33% lower odds of
+  being observed, even after adjusting for health. This suggests barriers to
+  follow-up unrelated to health.
+* **Karnofsky score** (OR $\approx$ 1.02 per point): each 10-point increase in
+  functional status multiplies the odds of being observed by about 1.26.
+* **Weight** (OR $\approx$ 0.99 per kg): heavier patients are slightly less
+  likely to be observed (about 9% lower odds per 10 kg).
+* **Arm:** no arm coefficient is significant. Once health and off-treatment
+  status are known, the assigned regimen does not change the chance of being
+  observed.
+
+
+# 6. Criticizing the missingness model
+
+The IPW estimate is only unbiased if the missingness model is correct and
+positivity holds. This section checks both, then lists what the data cannot check.
+
+```{r crit-packages}
+# this will load the arm package for binned residual plots (install.packages("arm") if needed)
+library(arm)
+library(splines)
+```
+
+## Binned residuals
+
+Logistic regression residuals are only 0/1 minus a probability, so they are
+averaged within bins of the fitted values. If the model fits, the binned
+residuals scatter around 0 and about 95% fall inside the grey bounds.
+
+```{r binned-m2}
+# this will draw the binned residual plot for M2 (baseline only)
+binnedplot(fitted(mod_miss2), dat$R - fitted(mod_miss2),
+           main = "Binned residuals: M2 (baseline only)")
+```
+
+```{r binned-m4}
+# this will draw the binned residual plot for M4 (final model)
+binnedplot(fitted(mod_missing), dat$R - fitted(mod_missing),
+           main = "Binned residuals: M4 (final model)")
+```
+
+```{r binned-cd420}
+# this will plot M4's binned residuals against week-20 CD4 (a curve would mean nonlinearity)
+binnedplot(dat$cd4_20, dat$R - fitted(mod_missing),
+           xlab = "Week-20 CD4", main = "M4 residuals vs week-20 CD4")
+```
+
+```{r binned-age}
+# this will plot M4's binned residuals against age
+binnedplot(dat$age, dat$R - fitted(mod_missing),
+           xlab = "Age", main = "M4 residuals vs age")
+```
+
+## Linearity check
+
+M4 assumes week-20 CD4 and age enter linearly on the log-odds scale. Replacing
+each with a natural spline (3 df) tests that assumption.
+
+```{r spline-check}
+# this will refit M4 with splines on week-20 CD4 and on age, and compare AIC
+mod_spline_cd4 = update(mod_missing, . ~ . - cd4_20_100 + ns(cd4_20_100, df = 3))
+mod_spline_age = update(mod_missing, . ~ . - age + ns(age, df = 3))
+AIC(mod_missing, mod_spline_cd4, mod_spline_age)
+```
+
+## Calibration
+
+```{r calibration}
+# this will plot predicted vs observed probability of being observed, by decile of M4
+dec = cut(fitted(mod_missing), breaks = quantile(fitted(mod_missing), 0:10/10),
+          include.lowest = TRUE)
+pred = tapply(fitted(mod_missing), dec, mean)
+obs  = tapply(dat$R, dec, mean)
+plot(pred, obs, pch = 19, xlim = c(0, 1), ylim = c(0, 1),
+     xlab = "Predicted p(R = 1 | V)", ylab = "Observed share with R = 1",
+     main = "Calibration of M4 (points on the line = well calibrated)")
+abline(0, 1, lty = 2)
+```
+
+## Positivity and the weights
+
+```{r positivity}
+# this will show the range of fitted probabilities (positivity needs all of them well above 0)
+round(range(fitted(mod_missing)), 3)
+```
+
+```{r weights-build}
+# this will build the weights 1 / p-hat(R = 1 | V) and keep them for the observed patients
+dat$obs_weight = 1 / predict(mod_missing, type = "response")
+w_obs = dat$obs_weight[dat$R == 1]
+summary(w_obs)
+```
+
+```{r weights-sum}
+# this will check the weights add up to roughly the full sample size (n = 2139)
+round(sum(w_obs), 1)
+```
+
+```{r weights-ess}
+# this will compute the effective sample size of the weighted observed patients
+round(sum(w_obs)^2 / sum(w_obs^2), 1)
+```
+
+```{r weights-hist}
+# this will plot the distribution of the weights
+hist(w_obs, breaks = 40, col = "grey70", border = "white",
+     xlab = "obs_weight = 1 / p-hat(R = 1 | V)", main = "IPW weights for observed patients")
+```
+
+## What the checks show
+
+* **Fit:** the binned residuals for M4 are centered on 0 and mostly inside the
+  bounds. M2 (baseline only) fits noticeably worse, which supports including
+  $L$ in the model.
+* **Linearity:** the splines do not lower AIC, so the linear terms are adequate.
+* **Calibration:** predicted and observed rates agree closely in every decile.
+* **Positivity:** every patient has a fitted probability between about 0.13
+  and 0.90, so no one has a near-zero chance of being observed.
+* **Weights:** they range from about 1.1 to 5.6 with a median of 1.28. There are
+  no extreme weights. They sum to about 2,134, close to $n = 2{,}139$, so the
+  observed patients reweight back to the full trial. The effective sample size
+  is about 1,125 of the 1,342 observed patients, a modest loss of precision.
+
+## Critiques: what these checks cannot show
+
+* **MAR is untestable.** Every check above measures fit to the observed data.
+  None can detect missingness caused by the unseen week-96 value itself (MNAR).
+* **The gap between measurements is long.** The last CD4 before week 96 is at
+  week 20. Decline in the 76 weeks between is unobserved, which makes MNAR
+  plausible.
+* **Off treatment mixes several reasons.** Side effects, worsening illness, and
+  leaving the study are all coded the same way but have different implications
+  for MAR.
+* **Race as a predictor** suggests missingness also reflects access or
+  retention, not only health. That is consistent with MAR only if it is
+  unrelated to week-96 CD4 once $V$ is known.
+* **Death:** patients who died before week 96 have no week-96 CD4 to observe.
+  IPW treats them as if their CD4 resembles similar survivors', which estimates
+  a hypothetical quantity for them.
+* **Models not considered:** multiple imputation (a second MAR approach),
+  delta-adjustment or pattern-mixture models (MNAR sensitivity), flexible
+  missingness models (GAM, random forest), and a Bayesian version of M4 with
+  weakly informative priors.
+
+# 7. Estimating the treatment effects
+
+```{r est-packages}
+# this will load packages for robust (sandwich) standard errors
+library(sandwich)
+library(lmtest)
+```
+
+```{r data-obs}
+# this will keep only the patients with week-96 CD4 observed (R = 1)
+data_obs = subset(dat, R == 1)
+nrow(data_obs)
+```
+
+## Model 1: naive complete-case
+
+Ignores the missingness and treats the observed patients as if they were the whole trial:
+$$Y_i = \alpha_0 + \sum_{a} \tau_a \mathbb{1}\{A_i = a\} + \varepsilon_i, \qquad \varepsilon_i \sim N(0, \sigma^2), \qquad \text{fit on } R_i = 1.$$
+
+```{r mod-naive}
+# this will fit the naive complete-case model (no weights)
+mod_naive = glm(cd4_96 ~ arm, data = data_obs, family = gaussian)
+coeftest(mod_naive)
+```
+
+## Model 2: IPW
+
+Same model, with each observed patient weighted by $w_i = 1/\hat p(R_i = 1 \mid V_i)$.
+It maximizes
+$$\frac{1}{n}\sum_{i=1}^{n} \frac{R_i}{\hat p(R_i = 1 \mid V_i)} \log p(Y_i \mid A_i, \theta),$$
+so $\hat\alpha_0 = \hat\mu_{\text{AZT}}$ and $\hat\tau_a = \hat\mu_a - \hat\mu_{\text{AZT}}$, the
+weighted arm means from Section 4.
+
+```{r mod-ipw}
+# this will fit the IPW outcome model, mod_Y, with robust standard errors
+mod_Y = glm(cd4_96 ~ arm, data = data_obs, weights = obs_weight, family = gaussian)
+coeftest(mod_Y, vcov = vcovHC(mod_Y, type = "HC0"))
+```
+
+## Model 3: IPW + baseline covariates
+
+Adding baseline covariates reduces residual variance. They are balanced by
+randomization, so they do not change what $\tau_a$ means. $L$ is left out
+because it is a mediator.
+$$Y_i = \alpha_0 + \sum_{a} \tau_a \mathbb{1}\{A_i = a\} + \gamma^T X_i + \varepsilon_i, \qquad \text{weighted by } w_i.$$
+
+```{r mod-ipw-adj}
+# this will fit the IPW outcome model with baseline covariates, with robust standard errors
+mod_Y_adj = glm(cd4_96 ~ arm + cd4_0 + age + weight_kg + karnofsky + symptomatic +
+                  art_history + race + sex + iv_drug_use + msm,
+                data = data_obs, weights = obs_weight, family = gaussian)
+coeftest(mod_Y_adj, vcov = vcovHC(mod_Y_adj, type = "HC0"))[1:4, ]
+```
+
+```{r mod-naive-adj}
+# this will fit the same covariate-adjusted model without weights, for comparison
+mod_naive_adj = glm(cd4_96 ~ arm + cd4_0 + age + weight_kg + karnofsky + symptomatic +
+                      art_history + race + sex + iv_drug_use + msm,
+                    data = data_obs, family = gaussian)
+coeftest(mod_naive_adj)[1:4, ]
+```
+
+## Arm means: naive vs IPW
+
+```{r arm-means}
+# this will compare each arm's mean week-96 CD4, unweighted vs IPW-weighted
+round(cbind(naive = tapply(data_obs$cd4_96, data_obs$arm, mean),
+            ipw   = sapply(split(data_obs, data_obs$arm),
+                           function(g) weighted.mean(g$cd4_96, g$obs_weight))), 1)
+```
+
+```{r arm-means-plot}
+# this will plot the naive and IPW arm means side by side
+m = rbind(Naive = tapply(data_obs$cd4_96, data_obs$arm, mean),
+          IPW   = sapply(split(data_obs, data_obs$arm),
+                         function(g) weighted.mean(g$cd4_96, g$obs_weight)))
+b = barplot(m, beside = TRUE, col = c("grey70", "steelblue"), border = NA,
+            ylim = c(0, 420), ylab = "Mean week-96 CD4 (cells/mm^3)", xlab = "Randomized arm",
+            main = "Correcting for missingness lowers every arm's mean")
+text(b, m, round(m), pos = 3, cex = 0.8)
+legend("topleft", legend = c("Naive (complete cases)", "IPW"),
+       fill = c("grey70", "steelblue"), border = NA, cex = 0.8, bty = "n")
+```
+
+## Bootstrap confidence intervals
+
+The robust standard errors treat the weights as known. The bootstrap refits
+the missingness model in every resample, so its intervals account for the
+uncertainty in the weights too.
+
+```{r boot-function}
+# this will build a function that reruns the full IPW pipeline on a data set and returns one UATE
+ipw_uate = function(df, contrast) {
+  m = glm(formula(mod_missing), family = binomial, data = df)
+  df$obs_weight = 1 / predict(m, type = "response")
+  d_obs = df[df$R == 1, ]
+  coef(glm(cd4_96 ~ arm, data = d_obs, weights = obs_weight, family = gaussian))[contrast]
+}
+```
+
+```{r boot-run, cache = TRUE}
+# this will bootstrap 95% percentile CIs for each UATE with myboot (500 resamples each)
+contrasts = c("armAZT + ddI", "armAZT + ddC", "armddI")
+boot_ci = t(sapply(contrasts, function(k)
+  myboot(dat, function(df) ipw_uate(df, k), nboot = 500, seed = 678)$ci))
+round(boot_ci, 1)
+```
+
+## Results
+
+```{r results-table}
+# this will put all four estimates of each treatment effect side by side
+round(cbind(naive         = coef(mod_naive)[contrasts],
+            naive_adj     = coef(mod_naive_adj)[contrasts],
+            ipw           = coef(mod_Y)[contrasts],
+            ipw_adj       = coef(mod_Y_adj)[contrasts]), 1)
+```
+
+* **Every arm's mean drops after weighting.** The patients who went missing
+  were sicker, so the complete cases made every arm look healthier than it was.
+* **The treatment effects shrink.** Each IPW UATE is about 8–9 cells/mm$^3$
+  smaller than the naive estimate, and the same pattern holds with covariate
+  adjustment. The naive analysis overstated the benefit of every regimen
+  relative to AZT.
+* **The conclusion survives.** All three regimens still raise week-96 CD4
+  compared with AZT alone. AZT + ddC shows the largest benefit, then
+  AZT + ddI, then ddI alone.
+* **Precision:** the IPW standard errors are wider than the naive ones. That is
+  the cost of reweighting, and the honest price of correcting the bias.
+
+These estimates are unbiased under consistency, randomization (NUCA),
+positivity (checked in Section 6), a correctly specified missingness model
+(supported by Section 6), and MAR. MAR cannot be checked. If patients declined
+between weeks 20 and 96 more than $V$ predicts, the true effects may differ
+further, and a delta-adjustment sensitivity analysis would be the next step.
 
 
 
