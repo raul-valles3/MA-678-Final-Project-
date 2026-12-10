@@ -35,9 +35,6 @@ patients had stopped taking their assigned drug.
 # this will load the package that holds the data (install.packages("BART") first if needed)
 library(BART)
 
-# this will load my MA 685 functions
-source("~/Desktop/MSSP/MA 685/R PROJ 685/685.V3.Func.R")
-
 # this will load the ACTG 175 trial data
 data(ACTG175)
 raw = ACTG175
@@ -86,6 +83,28 @@ table(dat$R)
 # this will check which CD4 measurements have missing values (only week 96 should)
 colSums(is.na(dat[, c("cd4_0", "cd4_20", "cd4_96")]))
 ```
+
+# 1b. Helper function
+```{r}
+# myboot: percentile bootstrap CI of any statistic (from my MA 685 functions file)
+# x is a vector (resample values) or a matrix / data frame (resample ROWS, so pairs stay together);
+# statfun takes one resample and returns a number
+# Returns: list(ci, boot)
+myboot = function(x, statfun, nboot = 10000, alpha = 0.05, seed = 123){
+  set.seed(seed)
+  isrows = !is.null(dim(x))
+  n = if (isrows) nrow(x) else length(x)
+  boot = c()
+  for (k in 1:nboot){
+    sboot = sample(seq(1, n, 1), n, replace = T)
+    xb = if (isrows) x[sboot, , drop = FALSE] else x[sboot]
+    boot = c(boot, statfun(xb))
+  }
+  ci = quantile(boot, c(alpha/2, 1 - alpha/2))
+  return(list(ci = ci, boot = boot))
+}
+```
+
 
 # 2. Exploring the missingness
 
@@ -196,7 +215,7 @@ par(mfrow = c(1, 1))
 * **Week-20 CD4:** a steady gradient, from 43% missing in the lowest quartile to
   32% in the highest. Low week-20 CD4 also makes stopping treatment more likely
   (50% vs 24%). This is the chain
-  $A \rightarrow \text{week-20 CD4} \rightarrow \text{off treatment} \rightarrow R$.
+  <!-- $A \rightarrow \text{week-20 CD4} \rightarrow \text{off treatment} \rightarrow R$. -->
 * **Baseline:** Karnofsky score, race (43% non-white vs 35% white), and IV drug
   use (46% vs 36%) also matter. Only 9 patients have a Karnofsky score of 70, so
   that bar is unstable. Baseline CD4 and sex show weaker patterns.
@@ -758,6 +777,39 @@ positivity (checked in Section 6), a correctly specified missingness model
 between weeks 20 and 96 more than $V$ predicts, the true effects may differ
 further, and a delta-adjustment sensitivity analysis would be the next step.
 
+```{r}
+# ---- event-variable (added for the write-up, Section 9) ----
+# this will add the event indicator (1 = AIDS, death, or 50%+ CD4 drop) to the data
+dat$event = raw$cens
+
+# this will cross off-treatment status with the event indicator
+table(off_treatment = dat$off_treatment, event = dat$event)
+
+# this will show the correlation between going off treatment and having an event
+round(cor(dat$off_treatment == "Yes", dat$event), 3)
+
+# this will show the % missing at week 96 for each combination of off treatment and event
+round(tapply(1 - dat$R, list(off_treatment = dat$off_treatment, event = dat$event), mean) * 100, 1)
+
+# this will count patients with an event before week 96 and the share of them missing week-96 CD4
+early_event = raw$cens == 1 & raw$days <= 96 * 7
+c(n = sum(early_event), pct_missing = round(mean(1 - dat$R[early_event]) * 100, 1))
+```
+
+```{r}
+# ---- weights-by-offtrt (added for the write-up, Section 6) ----
+# this will keep only the observed patients
+obs = dat[dat$R == 1, ]
+
+# this will show the count, average weight, and total weight of observed patients by off-treatment status
+wt_table = data.frame(
+  observed     = tapply(obs$obs_weight, obs$off_treatment, length),
+  mean_weight  = round(tapply(obs$obs_weight, obs$off_treatment, mean), 2),
+  total_weight = round(tapply(obs$obs_weight, obs$off_treatment, sum), 1),
+  in_trial     = as.vector(table(dat$off_treatment))
+)
+print(wt_table)
+```
 
 
 
