@@ -2,7 +2,9 @@
 title: "Final_Proj"
 author: "Raul Valles"
 date: "2026-11-30"
-output: pdf_document
+output:
+  pdf_document:
+    keep_tex: true
 ---
 
 ```{r setup, include=FALSE}
@@ -227,6 +229,11 @@ Let $V_i = (A_i, X_i, L_i)$ be everything observed for patient $i$.
 * **MCAR** $:= Y \perp R$. Ruled out: the share missing clearly changes with
   off-treatment status, week-20 CD4, and several baseline variables.
 * **MAR** $:= Y \perp R \mid V$. This is the working assumption: once we
+  know a patient's arm, baseline covariates, week-20 CD4, and off-treatment
+  status, whether week-96 CD4 is missing does not depend on its value.
+* **MNAR** $:= Y \not\perp R \mid V$. Cannot be ruled out: if patients
+  declined between weeks 20 and 96 in ways $V$ does not capture, the data are
+  MNAR, and the observed data cannot tell MAR and MNAR apart.
 
 # 3. Randomization check
 
@@ -608,9 +615,12 @@ hist(w_obs, breaks = 40, col = "grey70", border = "white",
 
 ## What the checks show
 
-* **Fit:** the binned residuals for M4 are centered on 0 and mostly inside the
-  bounds. M2 (baseline only) fits noticeably worse, which supports including
-  $L$ in the model.
+* **Fit:** both M2 and M4 stay mostly inside the bounds, so both are
+  reasonably calibrated. The difference is the spread of predictions: M2 only
+  predicts between about 0.40 and 0.76, while M4 spreads from about 0.21 to
+  0.87 and separates patients who went off treatment from those who stayed on.
+  That separation is what lets the weights correct the bias, which supports
+  including $L$ in the model.
 * **Linearity:** the splines do not lower AIC, so the linear terms are adequate.
 * **Calibration:** predicted and observed rates agree closely in every decile.
 * **Positivity:** every patient has a fitted probability between about 0.13
@@ -761,10 +771,11 @@ round(cbind(naive         = coef(mod_naive)[contrasts],
 
 * **Every arm's mean drops after weighting.** The patients who went missing
   were sicker, so the complete cases made every arm look healthier than it was.
-* **The treatment effects shrink.** Each IPW UATE is about 8–9 cells/mm$^3$
-  smaller than the naive estimate, and the same pattern holds with covariate
-  adjustment. The naive analysis overstated the benefit of every regimen
-  relative to AZT.
+* **The treatment effects shrink a little.** Each IPW UATE is about 8-9
+  cells/mm$^3$ smaller than the naive estimate, and the same pattern holds with
+  covariate adjustment. But the standard errors are around 15 cells, so the
+  change is within the uncertainty: ignoring missingness overstated every arm's
+  CD4, while the comparisons between arms are fairly stable.
 * **The conclusion survives.** All three regimens still raise week-96 CD4
   compared with AZT alone. AZT + ddC shows the largest benefit, then
   AZT + ddI, then ddI alone.
@@ -810,6 +821,3 @@ wt_table = data.frame(
 )
 print(wt_table)
 ```
-
-
-
